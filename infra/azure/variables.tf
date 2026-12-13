@@ -16,8 +16,9 @@ variable "aws_region" {
 }
 
 variable "aws_state_bucket" {
-  description = "S3 bucket holding the AWS stack state (read via terraform_remote_state)."
+  description = "S3 bucket holding the AWS stack state (read via terraform_remote_state). Empty = AWS not set up yet."
   type        = string
+  default     = ""
 }
 
 variable "tfstate_resource_group" {

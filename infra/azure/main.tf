@@ -28,19 +28,14 @@ data "azurerm_client_config" "current" {}
 
 # Outputs of the AWS stack (bucket, table, IAM key for the API)
 data "terraform_remote_state" "aws" {
+  count   = var.aws_state_bucket == "" ? 0 : 1
   backend = "s3"
   config = {
     bucket = var.aws_state_bucket
     key    = "aws.tfstate"
     region = var.aws_region
   }
-  defaults = {
-    aws_region            = var.aws_region
-    bucket_name           = ""
-    table_name            = ""
-    api_access_key_id     = "not-set"
-    api_secret_access_key = "not-set"
-  }
+  defaults = local.aws_defaults
 }
 
 # Outputs of the Entra ID stack (app registration). Empty until infra/entra is applied.
@@ -66,8 +61,16 @@ resource "random_string" "suffix" {
 }
 
 locals {
+  # Used until the AWS stack exists (aws_state_bucket empty), so Azure can be deployed on its own
+  aws_defaults = {
+    aws_region            = var.aws_region
+    bucket_name           = ""
+    table_name            = ""
+    api_access_key_id     = "not-set"
+    api_secret_access_key = "not-set"
+  }
   suffix    = random_string.suffix.result
-  aws       = data.terraform_remote_state.aws.outputs
+  aws       = try(data.terraform_remote_state.aws[0].outputs, local.aws_defaults)
   client_id = data.terraform_remote_state.entra.outputs.client_id
   tenant_id = data.azurerm_client_config.current.tenant_id
   tags      = { project = "cloudshelf", managed_by = "terraform" }
