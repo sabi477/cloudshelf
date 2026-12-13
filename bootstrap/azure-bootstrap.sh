@@ -19,7 +19,7 @@ RG="rg-cloudshelf-tfstate"
 SA="sttfstate${SUFFIX}"
 
 echo "==> Registering resource providers"
-for p in Microsoft.Web Microsoft.KeyVault Microsoft.Storage Microsoft.ManagedIdentity; do
+for p in Microsoft.Web Microsoft.KeyVault Microsoft.Storage Microsoft.ManagedIdentity Microsoft.EventGrid; do
   az provider register --namespace "$p" -o none
 done
 

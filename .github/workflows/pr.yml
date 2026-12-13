@@ -5,7 +5,7 @@ on:
     branches: [main]
 
 permissions:
-  id-token: write # OIDC to Azure and AWS
+  id-token: write # OIDC to Azure and Google Cloud
   contents: read
 
 env:
@@ -15,10 +15,9 @@ env:
   ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
   ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
   ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-  # AWS steps run only once the AWS bootstrap variables exist
-  AWS_ENABLED: ${{ vars.AWS_ROLE_ARN != '' }}
-  TF_VAR_aws_region: ${{ vars.AWS_REGION || 'eu-central-1' }}
-  TF_VAR_aws_state_bucket: ${{ vars.AWS_ROLE_ARN != '' && vars.TFSTATE_BUCKET || '' }}
+  # Google Cloud steps run once the bootstrap variables exist
+  GCP_ENABLED: ${{ vars.GCP_WIF_PROVIDER != '' }}
+  TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
   TF_VAR_tfstate_resource_group: ${{ vars.TFSTATE_RG }}
   TF_VAR_tfstate_storage_account: ${{ vars.TFSTATE_SA }}
 
@@ -35,7 +34,7 @@ jobs:
       - name: Python lint and unit tests
         run: |
           pip install ruff pytest
-          ruff check api lambda
+          ruff check api
           pytest -q api/tests
 
       - uses: actions/setup-node@v4
@@ -51,13 +50,13 @@ jobs:
         run: terraform fmt -check -recursive -diff infra
       - name: terraform validate
         run: |
-          for stack in aws azure entra; do
+          for stack in gcp azure entra; do
             terraform -chdir=infra/$stack init -backend=false -input=false
             terraform -chdir=infra/$stack validate
           done
 
   plan:
-    name: terraform plan (AWS + Azure)
+    name: terraform plan (Google Cloud + Azure)
     needs: checks
     runs-on: ubuntu-latest
     steps:
@@ -73,40 +72,38 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: AWS login (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
-        if: env.AWS_ENABLED == 'true'
+      - name: Google Cloud login (OIDC)
+        if: env.GCP_ENABLED == 'true'
+        uses: google-github-actions/auth@v2
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
       - name: terraform init
         run: |
-          if [ "$AWS_ENABLED" = true ]; then
-            terraform -chdir=infra/aws init -input=false \
-              -backend-config="bucket=${{ vars.TFSTATE_BUCKET }}" -backend-config="region=${{ vars.AWS_REGION }}"
+          if [ "$GCP_ENABLED" = true ]; then
+            terraform -chdir=infra/gcp init -input=false \
+              -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}"
           fi
           terraform -chdir=infra/azure init -input=false \
             -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}"
 
       - name: terraform plan
         run: |
-          ORIGIN=$(terraform -chdir=infra/azure output -raw frontend_url 2>/dev/null || echo "*")
-          export TF_VAR_allowed_origins="[\"$ORIGIN\"]"
           {
-            if [ "$AWS_ENABLED" = true ]; then
-              echo "## terraform plan – AWS"; echo '```'
-              terraform -chdir=infra/aws plan -input=false -no-color -lock=false 2>&1 | tail -n 60
+            if [ "$GCP_ENABLED" = true ]; then
+              echo "## terraform plan – Google Cloud"; echo '```'
+              terraform -chdir=infra/gcp plan -input=false -no-color -lock=false 2>&1 | tail -n 60
               echo '```'
             else
-              echo "## terraform plan – AWS skipped (AWS is not configured yet)"
+              echo "## terraform plan – Google Cloud skipped (not configured yet)"
             fi
             echo "## terraform plan – Azure"; echo '```'
             terraform -chdir=infra/azure plan -input=false -no-color -lock=false 2>&1 | tail -n 60
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
           # fail the job if a plan fails
-          if [ "$AWS_ENABLED" = true ]; then
-            terraform -chdir=infra/aws plan -input=false -lock=false -detailed-exitcode >/dev/null || [ $? -eq 2 ]
+          if [ "$GCP_ENABLED" = true ]; then
+            terraform -chdir=infra/gcp plan -input=false -lock=false -detailed-exitcode >/dev/null || [ $? -eq 2 ]
           fi
           terraform -chdir=infra/azure plan -input=false -lock=false -detailed-exitcode >/dev/null || [ $? -eq 2 ]

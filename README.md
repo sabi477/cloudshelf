@@ -1,8 +1,8 @@
 # CloudShelf – a multi-cloud study file locker
 
 CloudShelf lets students sign in with their Microsoft account and keep lecture notes, slides and photos
-on a personal "shelf". Every upload goes to a private bucket, a serverless function processes it
-(size + SHA-256 checksum + a JSON receipt), and the shelf is stored in a database.
+on a personal "shelf". Every upload goes to a private container, an event-triggered function processes it
+(size + SHA-256 checksum + a JSON receipt), and the shelf is stored in a database on a second cloud.
 
 **CSE415/5015 Cloud Computing – Term Project**
 
@@ -22,186 +22,160 @@ flowchart LR
 
     subgraph AZ[Microsoft Azure]
         SWA[Static Web Apps<br/>HTML/JS front end]
-        FN[Azure Functions<br/>Python HTTP API<br/>Consumption plan]
-        KV[(Key Vault<br/>AWS keys,<br/>host storage)]
+        FN[Azure Functions<br/>Python HTTP API<br/>+ queue-triggered processor]
+        BLOB[(Blob Storage – private<br/>uploads/ and processed/)]
+        EG[Event Grid]
+        Q[[Storage queue]]
+        KV[(Key Vault)]
         ID[Managed identity]
-        ENTRA[Microsoft Entra ID<br/>app registration]
+        ENTRA[Microsoft Entra ID]
     end
 
-    subgraph AWS[Amazon Web Services]
-        S3[(S3 bucket – private<br/>uploads/ and processed/)]
-        L[Lambda<br/>file processor]
-        DDB[(DynamoDB<br/>items table)]
-        CW[CloudWatch Logs]
+    subgraph GC[Google Cloud]
+        FS[(Firestore<br/>items database)]
+        SA[Service account<br/>datastore.user]
     end
 
     GA[Google Analytics 4]
-    GH[GitHub Actions<br/>OIDC → Azure + AWS<br/>Terraform]
+    GH[GitHub Actions<br/>OIDC → Azure + Google Cloud<br/>Terraform]
 
     U -- loads site --> SWA
     U -- sign in, access token --> ENTRA
     U -- REST + Bearer token --> FN
-    U -- presigned POST upload / GET view --> S3
+    U -- SAS URL upload / view --> BLOB
     U -- gtag events --> GA
     FN -- validates JWT via JWKS --> ENTRA
-    FN -- Key Vault references --> KV
-    ID -. reads secrets .-> KV
-    FN -- boto3: put/query items,<br/>presigned URLs --> DDB
-    FN -- presign --> S3
-    S3 -- ObjectCreated event --> L
-    L -- receipt JSON --> S3
-    L -- status = processed --> DDB
-    L --> CW
+    FN -- Key Vault reference --> KV
+    FN -- uses --> ID
+    FN -- items: read/write --> FS
+    SA -. credential stored in .-> KV
+    BLOB -- BlobCreated --> EG --> Q -- triggers --> FN
+    FN -- receipt JSON --> BLOB
     GH -. terraform apply / deploy .-> AZ
-    GH -. terraform apply .-> AWS
+    GH -. terraform apply .-> GC
 ```
 
 ### Request flow
 1. The browser loads the static front end from **Azure Static Web Apps**.
-2. The user signs in with **Microsoft Entra ID** (MSAL.js, auth-code + PKCE). The SPA gets an access token for the scope `api://<client-id>/access_as_user`.
-3. The SPA calls the **Azure Functions** API with `Authorization: Bearer <token>`. The API validates the signature (Entra JWKS), issuer, audience, expiry and scope before doing anything (`api/auth.py`).
-4. `POST /api/items` stores the item metadata in **AWS DynamoDB** (status `pending`) and returns an **S3 presigned POST** (10 min, max 10 MB, fixed content type). The browser uploads the file directly to the **private S3 bucket**.
-5. The `ObjectCreated` event triggers **AWS Lambda** (not an HTTP trigger). It computes the size and SHA-256, writes a receipt to `processed/<user>/<item>.json` and sets the item to `processed` in DynamoDB.
-6. The SPA polls `GET /api/items`; processed items come back with short-lived presigned view URLs.
+2. The user signs in with **Microsoft Entra ID** (MSAL.js, auth-code + PKCE) and gets an access token for `api://<client-id>/access_as_user`.
+3. The front end calls the **Azure Functions** API with that token. The API checks signature, issuer, audience, expiry and scope (`api/auth.py`).
+4. `POST /api/items` stores the metadata in **Google Cloud Firestore** (status `pending`) and returns a 10-minute SAS URL. The browser uploads straight to the **private Blob container**.
+5. The upload raises a **BlobCreated** event; Event Grid puts it on a storage queue, which triggers the `process_upload` function (not HTTP). It computes size and SHA-256, writes `processed/<user>/<item>.json` and sets the item to `processed` (files over 10 MB are deleted and marked `rejected`).
+6. The front end polls `GET /api/items`; processed items come back with short-lived view URLs.
 7. GA4 receives page views and the custom events `login`, `upload_file`, `open_file`, `delete_file`, `logout`.
 
 ### Which component runs where, and why
 
 | Component | Service | Cloud | Why |
 |---|---|---|---|
-| Web interface | Azure Static Web Apps (Free) | Azure | Free tier, global CDN, HTTPS out of the box, simple token-based deploy from CI. |
-| Backend API | Azure Functions, Python 3.11, Consumption (Y1) | Azure | Scales to zero, 1M free executions/month, sits next to Entra ID and Key Vault. |
-| Authentication | Microsoft Entra ID app registration | Azure | Required by the project; students already have Entra accounts. |
-| Secrets | Azure Key Vault (RBAC) + Key Vault references | Azure | The Function App never sees secrets in code or plain settings; access via a user-assigned managed identity. |
-| Database | DynamoDB, on-demand | AWS | Always-free 25 GB, pay-per-request, no server; perfect key-value fit (`userId` + `itemId`). |
-| Object storage | S3, private, SSE, Block Public Access | AWS | Cheap, presigned POST lets the browser upload directly without passing files through the API. |
-| Event-driven function | Lambda (Python 3.12, arm64), S3 trigger | AWS | Native S3 → Lambda events, 1M free requests/month. |
+| Web interface | Static Web Apps (Free) | Azure | Free, CDN and HTTPS included. |
+| Backend API | Azure Functions, Python 3.11, Consumption | Azure | Scales to zero, next to Entra ID and Key Vault. |
+| Authentication | Entra ID app registration | Azure | Required by the project. |
+| Secrets | Key Vault + Key Vault references | Azure | No secrets in code or plain settings. |
+| Object storage | Blob Storage, private | Azure | Direct browser upload with user-delegation SAS, no account key. |
+| Event-driven function | Event Grid → queue → Azure Function | Azure | Reacts to uploads; the queue retries failed runs. |
+| Database | Firestore (Native mode) | Google Cloud | Serverless document store with a free tier; fits per-user item documents. |
 | Analytics | Google Analytics 4 | Google | Required by the project. |
 
-**Cross-cloud communication:** the Azure-hosted API talks to AWS DynamoDB and S3 with boto3, using a
-least-privilege IAM user whose keys live only in Azure Key Vault. Terraform reads the AWS stack outputs
-through `terraform_remote_state` and writes them into Key Vault.
+**Cross-cloud communication:** the API and the processor on Azure read and write Firestore on Google Cloud with a
+service account that only has `roles/datastore.user`. Terraform (Azure stack) reads its key from the Google Cloud
+stack state and stores it in Key Vault.
 
 ## 2. Repository layout
 
 ```
-api/                 Azure Functions app (Python v2 model) + unit tests
-lambda/              AWS Lambda S3 processor
+api/                 Azure Functions app (HTTP API + queue processor) and unit tests
 frontend/            Static site (HTML/CSS/JS, MSAL, GA4); config.js is generated by CI
-infra/aws/           Terraform – S3, DynamoDB, Lambda, IAM            (state: S3, key aws.tfstate)
-infra/azure/         Terraform – SWA, Functions, Key Vault, identity  (state: Azure Blob, key azure.tfstate)
-infra/entra/         Terraform – Entra ID app registration           (state: Azure Blob, key entra.tfstate)
-bootstrap/           One-time scripts: state backends + OIDC identities for GitHub Actions
+infra/gcp/           Terraform – Firestore, API service account     (state: Azure Blob, key gcp.tfstate)
+infra/azure/         Terraform – SWA, Functions, storage, Key Vault (state: Azure Blob, key azure.tfstate)
+infra/entra/         Terraform – Entra ID app registration          (state: Azure Blob, key entra.tfstate)
+bootstrap/           One-time scripts: state storage and OIDC identities for GitHub Actions
 .github/workflows/   pr.yml (checks + plan), deploy.yml (apply + release), destroy.yml
 ```
 
 ## 3. Security and secrets
 
-- **No secrets in the repository or its history.** `.gitignore` excludes state, tfvars, `local.settings.json` and the generated `config.js`.
-- **CI uses OIDC** to both clouds (`azure/login` federated credential, `aws-actions/configure-aws-credentials` with `AssumeRoleWithWebIdentity`). There are no cloud keys in GitHub; the repository only holds *variables* that are identifiers (client ID, role ARN, bucket names).
-- **Key Vault** stores `aws-access-key-id`, `aws-secret-access-key` and `functions-host-storage`. The Function App settings only contain `@Microsoft.KeyVault(SecretUri=…)` references, resolved by a user-assigned managed identity that has *Key Vault Secrets User* (read-only).
-- API releases are zipped by CI into a private `releases` container; the Function App reads them with its managed identity
-  (`WEBSITE_RUN_FROM_PACKAGE_BLOB_MI_RESOURCE_ID`), so no SAS URL or storage key appears in plain app settings.
-- The **Static Web Apps deployment token** is read from Terraform state at deploy time and masked in the logs.
-- Terraform state is remote, encrypted at rest and versioned (S3 SSE + versioning, Azure Storage encryption + blob versioning), and accessed with Entra ID / IAM auth, not keys.
-- Tokens are validated server-side (signature, `iss`, `aud`, `exp`, `scp=access_as_user`); data is partitioned by the token's `oid`, so users only ever see their own items.
-- S3: Block Public Access on, ACLs disabled, SSE-AES256, CORS limited to the Static Web App origin, uploads limited to 10 MB and a declared content type by the presigned POST policy.
+- No secrets in the repository. `.gitignore` excludes state, tfvars, `local.settings.json` and the generated `config.js`.
+- **CI uses OIDC** to both clouds (Azure federated credential; Google Workload Identity Federation limited to this repository). GitHub only holds identifiers as *variables*.
+- **Key Vault** holds `gcp-api-credentials` and `functions-host-storage`; the Function App settings only contain `@Microsoft.KeyVault(...)` references, resolved by a user-assigned managed identity.
+- Blob Storage and the queue trigger are accessed with the managed identity. SAS URLs are per blob, expire after 10 minutes and are signed with a user delegation key.
+- API releases are zipped by CI into a private `releases` container and read with the managed identity.
+- Remote Terraform state is in Azure Storage (encrypted, versioned, Entra ID auth). It contains the Google service account key, so access is limited to the CI identity and the owner.
+- Data is partitioned by the token's `oid`, so users only see their own items.
 
 ## 4. How to deploy
 
-### Prerequisites
-- Azure subscription (Azure for Students) where you can register apps in Entra ID, and an AWS account (normal free-tier account; AWS Academy Learner Lab cannot create OIDC roles).
-- Azure CLI, AWS CLI, Terraform ≥ 1.10, a GitHub repository.
-- **Create a budget alert first** (USD 5) in both clouds – see §6.
+Prerequisites: an Azure subscription where you can register apps, a Google account, Azure CLI, Terraform ≥ 1.10 and a GitHub repository. Create a budget alert first (see §6).
 
-### Step 1 – Bootstrap (once, by hand)
+**Step 1 – Azure bootstrap (once)**
 ```bash
 az login
-GITHUB_REPO=<owner>/<repo> LOCATION=westeurope ./bootstrap/azure-bootstrap.sh
-
-aws configure   # or aws sso login
-GITHUB_REPO=<owner>/<repo> AWS_REGION=eu-central-1 ./bootstrap/aws-bootstrap.sh
+GITHUB_REPO=<owner>/<repo> LOCATION=swedencentral ./bootstrap/azure-bootstrap.sh
 ```
-Add the printed values as **GitHub → Settings → Secrets and variables → Actions → Variables**:
-`AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, TFSTATE_RG, TFSTATE_SA, AWS_ROLE_ARN, AWS_REGION, TFSTATE_BUCKET`
-and `GA_MEASUREMENT_ID` (GA4 → Admin → Data streams → Web → Measurement ID).
 
-### Step 2 – First deployment
-Push to `main` (or run **Deploy** manually). The workflow applies AWS, then Azure, restricts S3 CORS to the new site, deploys the API and the front end and prints the URLs.
+**Step 2 – Google Cloud bootstrap (once, in Cloud Shell)**
+```bash
+GITHUB_REPO=<owner>/<repo> bash gcp-bootstrap.sh   # bootstrap/gcp-bootstrap.sh
+```
 
-### Step 3 – Entra ID app registration (once, locally)
+Add the printed values as GitHub Actions **variables**: `AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
+TFSTATE_RG, TFSTATE_SA, GCP_PROJECT_ID, GCP_SERVICE_ACCOUNT, GCP_WIF_PROVIDER, GA_MEASUREMENT_ID`.
+
+**Step 3 – Deploy:** push to `main` (or run **Deploy**). It applies Google Cloud, then Azure, and publishes the API and site.
+Without the `GCP_*` variables only Azure is deployed and the item endpoints answer `503`.
+
+**Step 4 – Entra ID app registration (once, locally)**
 ```bash
 cd infra/entra
 terraform init -backend-config="resource_group_name=<TFSTATE_RG>" -backend-config="storage_account_name=<TFSTATE_SA>"
 terraform apply -var="tfstate_resource_group=<TFSTATE_RG>" -var="tfstate_storage_account=<TFSTATE_SA>"
 ```
-This reads the Static Web App URL from the Azure state and registers it as the SPA redirect URI.
-Then run **Deploy** again: the Azure stack picks up the client ID from the Entra state and the app is ready.
+Then run **Deploy** again so the site gets the client ID.
 
-Until the AWS variables (`AWS_ROLE_ARN`, `AWS_REGION`, `TFSTATE_BUCKET`) exist, the workflows plan and deploy only the Azure
-stack, and the item endpoints answer `503`. Adding the variables and re-running **Deploy** enables AWS; no code change is needed.
-
-### Day-to-day workflow
-- Open a pull request → **PR** workflow: ruff, pytest, JS syntax check, `terraform fmt`/`validate`, then `terraform plan` for AWS and Azure (shown in the job summary).
-- Merge to `main` → **Deploy** workflow: `terraform apply` on both clouds, Functions deploy, Static Web Apps deploy, smoke test.
-- After the demo → run **Destroy** (type `destroy`), then `terraform destroy` in `infra/entra` locally.
-
-### Local development
-```bash
-cp frontend/config.template.js frontend/config.js   # fill in the IDs from terraform output
-cd frontend && python3 -m http.server 5500           # http://localhost:5500 is a registered redirect URI
-```
+**Day to day:** a pull request runs ruff, pytest, a JS syntax check, `terraform fmt`/`validate` and `terraform plan`;
+merging to `main` applies and deploys. After the demo run **Destroy** (type `destroy`), then `terraform destroy` in `infra/entra`.
 
 ## 5. Resources not created by the pipeline (and why)
 
 | Resource | Created by | Justification |
 |---|---|---|
-| Azure state storage account `sttfstate…` + container | `bootstrap/azure-bootstrap.sh` | Terraform needs its backend before it can run (chicken-and-egg). |
-| AWS state bucket `cloudshelf-tfstate-<account>` | `bootstrap/aws-bootstrap.sh` | Same reason. |
-| Entra app `gh-cloudshelf-ci` + federated credentials + role assignments | `bootstrap/azure-bootstrap.sh` | It *is* the identity the pipeline logs in with. |
-| AWS IAM OIDC provider + role `cloudshelf-github-actions` | `bootstrap/aws-bootstrap.sh` | Same reason. |
-| Entra app registration `CloudShelf` | Terraform `infra/entra`, applied locally | Still Terraform with remote state, but applied by a student: creating app registrations from CI needs Microsoft Graph application permissions with admin consent, which a university tenant does not grant. |
-| Budget alerts (Azure + AWS) | Portal, by hand | The assignment asks for them **before** building anything. |
-| GA4 property and web data stream | analytics.google.com | No Terraform support for GA4 in our scope. |
-
-Everything else (≈ 30 resources) is created by Terraform from CI.
+| Azure state storage account and container | `bootstrap/azure-bootstrap.sh` | Terraform needs its backend before it can run. |
+| Entra app `gh-cloudshelf-ci`, federated credentials, role assignments, resource providers | `bootstrap/azure-bootstrap.sh` | It is the identity the pipeline logs in with. |
+| Google Cloud project, enabled APIs, deployer service account, workload identity pool | `bootstrap/gcp-bootstrap.sh` | Same reason. |
+| Entra app registration `CloudShelf` | Terraform `infra/entra`, applied locally | Creating app registrations from CI needs Graph permissions with admin consent. |
+| Budget alert | Portal, by hand | Must exist before anything is built. |
+| GA4 property and web data stream | analytics.google.com | Outside the Terraform scope. |
 
 ## 6. Cost
 
-| Service | Free allowance | Our usage | Estimated cost |
-|---|---|---|---|
-| Static Web Apps (Free) | 100 GB bandwidth | < 1 GB | $0 |
-| Azure Functions Consumption | 1M executions, 400k GB-s | a few thousand | $0 |
-| Key Vault standard | – | < 10k operations ($0.03 / 10k) | < $0.05 |
-| Storage account (Functions host, tfstate) | – | < 1 GB LRS | < $0.10 |
-| DynamoDB on-demand | 25 GB, always free | KBs | $0 |
-| S3 | 5 GB, 12 months | < 100 MB | $0 |
-| Lambda | 1M requests, 400k GB-s | hundreds | $0 |
-| CloudWatch Logs | 5 GB | MBs, 7-day retention | $0 |
-| **Total** | | | **≈ $0 – $1 / month** (limit: $30) |
+| Service | Our usage | Estimated cost |
+|---|---|---|
+| Static Web Apps (Free), Functions Consumption, Event Grid | well inside the free grants | $0 |
+| Storage accounts (files, Functions host, tfstate) | < 1 GB LRS | < $0.20 |
+| Key Vault standard | < 10k operations | < $0.05 |
+| Firestore | free daily quota | $0 |
+| **Total** | | **≈ $0 – $1 / month** (limit: $30) |
 
-Nothing is always-on: no VMs, NAT gateways, Kubernetes or provisioned databases. Budget alerts of USD 5 are set on both accounts.
+Nothing is always on. A USD 5 budget alert is set on the Azure subscription. The Google Cloud project has no billing
+account attached, so it cannot be charged (and Google Cloud budgets, which belong to a billing account, do not apply).
 
-**Actual cost screenshots:** *TODO – add `docs/cost-azure.png` (Cost Management → Cost analysis) and `docs/cost-aws.png` (Billing → Bills / Cost Explorer).*
+**Actual cost screenshot:** *TODO – add `docs/cost-azure.png` (Cost Management → Cost analysis).*
 
 ![Azure cost](docs/cost-azure.png)
-![AWS cost](docs/cost-aws.png)
 
 ## 7. What we would improve
-- Replace the IAM user key with **keyless cross-cloud auth**: the Function's managed identity token exchanged via `AssumeRoleWithWebIdentity` (AWS IAM OIDC provider trusting Entra ID).
-- Move to the **Flex Consumption** plan with identity-based host storage (no storage key at all).
-- Thumbnails/virus scan in the Lambda, an SQS dead-letter queue, Application Insights + CloudWatch alarms.
-- Separate `dev` / `prod` environments with GitHub environments and required reviewers.
+- Keyless cross-cloud auth: exchange the Azure managed identity token through Google Workload Identity Federation instead of a service account key.
+- Flex Consumption with identity-based host storage.
+- Thumbnails and virus scanning in the processor, poison-queue alerting, Application Insights.
+- Separate `dev` / `prod` environments with required reviewers.
 
 ## 8. Team contributions
 
 | Member | Contribution |
 |---|---|
-| Sabiha Ecem Yılmaz (20240809030) | Individual project: Terraform (AWS, Azure and Entra ID stacks), API and Lambda, front end, authentication, GA4, CI/CD, documentation and demo video |
+| Sabiha Ecem Yılmaz (20240809030) | Individual project: Terraform (Azure, Google Cloud and Entra ID stacks), API and processor function, front end, authentication, GA4, CI/CD, documentation and demo video |
 
 ## 9. Troubleshooting
-- **Function App creation fails with a storage / Key Vault reference error** → set `use_kv_for_host_storage = false` in `infra/azure/variables.tf` (fallback to the access key, documented as a limitation).
-- **"Dynamic VMs quota" / region not available** → change `location` in `infra/azure/variables.tf` (e.g. `northeurope`, `swedencentral`).
-- **AADSTS65001 consent error at sign-in** → in Entra ID → App registrations → CloudShelf → API permissions, grant consent, or ask the tenant admin; alternatively use a personal Entra tenant.
-- **CORS error on upload** → run Deploy again so S3 CORS is restricted to the Static Web App origin.
-- **`terraform fmt` fails in PR** → run `terraform fmt -recursive infra` locally and commit.
+- **Function App fails on a storage / Key Vault reference** → set `use_kv_for_host_storage = false` in `infra/azure/variables.tf`.
+- **Upload stays `pending`** → check the `uploads` and `uploads-poison` queues and the Function App logs.
+- **`terraform fmt` fails in PR** → run `terraform fmt -recursive infra` and commit.

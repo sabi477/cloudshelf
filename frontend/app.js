@@ -83,7 +83,7 @@
           <p class="muted">${esc(it.description)}</p>
           <p class="meta"><span class="badge ${esc(it.status)}">${esc(it.status)}</span>
             ${esc(it.fileName)} ${fmtSize(it.sizeBytes)}</p>
-          ${it.sha256 ? `<p class="meta mono" title="SHA-256 computed by AWS Lambda">sha256 ${esc(it.sha256.slice(0, 16))}…</p>` : ""}
+          ${it.sha256 ? `<p class="meta mono" title="SHA-256 computed by the event-triggered Azure Function">sha256 ${esc(it.sha256.slice(0, 16))}…</p>` : ""}
           <div class="actions">
             ${it.viewUrl ? `<a class="button secondary" data-open="${esc(it.itemId)}" href="${esc(it.viewUrl)}" target="_blank" rel="noopener">Open</a>` : ""}
             <button class="danger" data-del="${esc(it.itemId)}">Delete</button>
@@ -125,15 +125,12 @@
           contentType: file.type || "application/octet-stream",
         }),
       });
-      $("form-msg").textContent = "Uploading to private S3 bucket…";
-      const form = new FormData();
-      Object.entries(upload.fields).forEach(([k, v]) => form.append(k, v));
-      form.append("file", file);
-      const res = await fetch(upload.url, { method: "POST", body: form });
-      if (!res.ok) throw new Error(`S3 upload failed (${res.status})`);
+      $("form-msg").textContent = "Uploading to private Blob Storage…";
+      const res = await fetch(upload.url, { method: "PUT", headers: upload.headers, body: file });
+      if (!res.ok) throw new Error(`Upload failed (${res.status})`);
       // GA4 custom event
       track("upload_file", { file_type: item.contentType, file_size_kb: Math.ceil(file.size / 1024) });
-      $("form-msg").textContent = "Uploaded! The AWS Lambda function is processing it…";
+      $("form-msg").textContent = "Uploaded! An Azure Function is processing it…";
       ev.target.reset();
       loadItems();
     } catch (e) {

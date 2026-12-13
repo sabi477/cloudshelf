@@ -1,9 +1,9 @@
-"""Pure input-validation helpers (no Azure/AWS imports, so they are unit-testable)."""
+"""Pure input-validation helpers (no cloud imports, so they are unit-testable)."""
 import re
 
 MAX_TITLE = 100
 MAX_DESCRIPTION = 500
-MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB, enforced by the S3 presigned POST policy
+MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB, checked in the browser and by the processor
 ALLOWED_CONTENT_TYPES = {
     "image/jpeg",
     "image/png",
@@ -21,7 +21,7 @@ class ValidationError(ValueError):
 
 
 def sanitize_filename(name: str) -> str:
-    """Keep only a safe base name so it can be used inside an S3 key."""
+    """Keep only a safe base name so it can be used inside a blob name."""
     name = (name or "").replace("\\", "/").split("/")[-1].strip()
     name = _SAFE.sub("_", name).strip("._")
     if not name:

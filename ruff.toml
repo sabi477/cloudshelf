@@ -5,4 +5,4 @@ target-version = "py311"
 select = ["E", "F", "I", "B"]
 
 [lint.isort]
-known-first-party = ["auth", "validation"]
+known-first-party = ["auth", "backend", "processing", "validation"]

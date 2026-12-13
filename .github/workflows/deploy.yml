@@ -20,10 +20,9 @@ env:
   ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
   ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
   ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-  # AWS steps run only once the AWS bootstrap variables exist
-  AWS_ENABLED: ${{ vars.AWS_ROLE_ARN != '' }}
-  TF_VAR_aws_region: ${{ vars.AWS_REGION || 'eu-central-1' }}
-  TF_VAR_aws_state_bucket: ${{ vars.AWS_ROLE_ARN != '' && vars.TFSTATE_BUCKET || '' }}
+  # Google Cloud steps run once the bootstrap variables exist
+  GCP_ENABLED: ${{ vars.GCP_WIF_PROVIDER != '' }}
+  TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
   TF_VAR_tfstate_resource_group: ${{ vars.TFSTATE_RG }}
   TF_VAR_tfstate_storage_account: ${{ vars.TFSTATE_SA }}
 
@@ -46,36 +45,30 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: AWS login (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
-        if: env.AWS_ENABLED == 'true'
+      - name: Google Cloud login (OIDC)
+        if: env.GCP_ENABLED == 'true'
+        uses: google-github-actions/auth@v2
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
       - name: terraform init
         run: |
-          if [ "$AWS_ENABLED" = true ]; then
-            terraform -chdir=infra/aws init -input=false \
-              -backend-config="bucket=${{ vars.TFSTATE_BUCKET }}" -backend-config="region=${{ vars.AWS_REGION }}"
+          if [ "$GCP_ENABLED" = true ]; then
+            terraform -chdir=infra/gcp init -input=false \
+              -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}"
           fi
           terraform -chdir=infra/azure init -input=false \
             -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}"
 
-      - name: terraform apply – AWS, then Azure
+      - name: terraform apply – Google Cloud, then Azure
         run: |
-          ORIGIN=$(terraform -chdir=infra/azure output -raw frontend_url 2>/dev/null || echo "*")
-          if [ "$AWS_ENABLED" = true ]; then
-            terraform -chdir=infra/aws apply -input=false -auto-approve -var="allowed_origins=[\"$ORIGIN\"]"
+          if [ "$GCP_ENABLED" = true ]; then
+            terraform -chdir=infra/gcp apply -input=false -auto-approve
           else
-            echo "AWS is not configured yet: deploying Azure only"
+            echo "Google Cloud is not configured yet: deploying Azure only"
           fi
           terraform -chdir=infra/azure apply -input=false -auto-approve
-          NEW_ORIGIN=$(terraform -chdir=infra/azure output -raw frontend_url)
-          if [ "$AWS_ENABLED" = true ] && [ "$NEW_ORIGIN" != "$ORIGIN" ]; then
-            echo "First deployment: restricting S3 CORS to $NEW_ORIGIN"
-            terraform -chdir=infra/aws apply -input=false -auto-approve -var="allowed_origins=[\"$NEW_ORIGIN\"]"
-          fi
 
       - name: Read outputs and generate frontend/config.js
         id: out

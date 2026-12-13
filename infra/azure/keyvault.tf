@@ -38,16 +38,9 @@ resource "time_sleep" "rbac" {
   create_duration = "60s"
 }
 
-resource "azurerm_key_vault_secret" "aws_key_id" {
-  name         = "aws-access-key-id"
-  value        = local.aws.api_access_key_id
-  key_vault_id = azurerm_key_vault.kv.id
-  depends_on   = [time_sleep.rbac]
-}
-
-resource "azurerm_key_vault_secret" "aws_secret" {
-  name         = "aws-secret-access-key"
-  value        = local.aws.api_secret_access_key
+resource "azurerm_key_vault_secret" "gcp_credentials" {
+  name         = "gcp-api-credentials"
+  value        = local.gcp.api_credentials
   key_vault_id = azurerm_key_vault.kv.id
   depends_on   = [time_sleep.rbac]
 }
