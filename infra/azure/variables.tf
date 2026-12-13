@@ -1,13 +1,13 @@
 variable "location" {
   description = "Region for the Function App, Key Vault and storage."
   type        = string
-  default     = "westeurope"
+  default     = "swedencentral"
 }
 
 variable "swa_location" {
   description = "Static Web Apps is only offered in a few regions."
   type        = string
-  default     = "westeurope"
+  default     = "eastus2"
 }
 
 variable "aws_region" {
