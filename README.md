@@ -8,7 +8,7 @@ on a personal "shelf". Every upload goes to a private bucket, a serverless funct
 
 | | |
 |---|---|
-| Live app | `https://<swa-name>.azurestaticapps.net` *(printed in the Deploy workflow summary)* |
+| Live app | https://polite-rock-017476b0f.6.azurestaticapps.net |
 | Demo video | **TODO: add link (YouTube unlisted / OneDrive / Google Drive)** |
 | Team | **TODO: names and student numbers** |
 
