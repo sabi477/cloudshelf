@@ -10,7 +10,7 @@ on a personal "shelf". Every upload goes to a private bucket, a serverless funct
 |---|---|
 | Live app | https://polite-rock-017476b0f.6.azurestaticapps.net |
 | Demo video | **TODO: add link (YouTube unlisted / OneDrive / Google Drive)** |
-| Team | **TODO: names and student numbers** |
+| Team | Sabiha Ecem Yılmaz (20240809030) |
 
 ---
 
@@ -192,9 +192,7 @@ Nothing is always-on: no VMs, NAT gateways, Kubernetes or provisioned databases.
 
 | Member | Contribution |
 |---|---|
-| TODO Name 1 (student no) | e.g. Terraform AWS stack, Lambda, cost analysis |
-| TODO Name 2 (student no) | e.g. Azure stack, Entra ID, Key Vault, CI/CD |
-| TODO Name 3 (student no) | e.g. Front end, GA4, README, demo video |
+| Sabiha Ecem Yılmaz (20240809030) | Individual project: Terraform (AWS, Azure and Entra ID stacks), API and Lambda, front end, authentication, GA4, CI/CD, documentation and demo video |
 
 ## 9. Troubleshooting
 - **Function App creation fails with a storage / Key Vault reference error** → set `use_kv_for_host_storage = false` in `infra/azure/variables.tf` (fallback to the access key, documented as a limitation).
