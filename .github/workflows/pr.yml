@@ -1,0 +1,101 @@
+name: PR – checks and terraform plan
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  id-token: write # OIDC to Azure and AWS
+  contents: read
+
+env:
+  TF_IN_AUTOMATION: "true"
+  ARM_USE_OIDC: "true"
+  ARM_USE_AZUREAD: "true"
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+  TF_VAR_aws_state_bucket: ${{ vars.TFSTATE_BUCKET }}
+  TF_VAR_tfstate_resource_group: ${{ vars.TFSTATE_RG }}
+  TF_VAR_tfstate_storage_account: ${{ vars.TFSTATE_SA }}
+
+jobs:
+  checks:
+    name: Lint, tests, terraform fmt/validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Python lint and unit tests
+        run: |
+          pip install ruff pytest
+          ruff check api lambda
+          pytest -q api/tests
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: JavaScript syntax check
+        run: node --check frontend/app.js
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff infra
+      - name: terraform validate
+        run: |
+          for stack in aws azure entra; do
+            terraform -chdir=infra/$stack init -backend=false -input=false
+            terraform -chdir=infra/$stack validate
+          done
+
+  plan:
+    name: terraform plan (AWS + Azure)
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+          terraform_wrapper: false
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: AWS login (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: terraform init
+        run: |
+          terraform -chdir=infra/aws init -input=false \
+            -backend-config="bucket=${{ vars.TFSTATE_BUCKET }}" -backend-config="region=${{ vars.AWS_REGION }}"
+          terraform -chdir=infra/azure init -input=false \
+            -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}"
+
+      - name: terraform plan
+        run: |
+          ORIGIN=$(terraform -chdir=infra/azure output -raw frontend_url 2>/dev/null || echo "*")
+          export TF_VAR_allowed_origins="[\"$ORIGIN\"]"
+          {
+            echo "## terraform plan – AWS"; echo '```'
+            terraform -chdir=infra/aws plan -input=false -no-color -lock=false 2>&1 | tail -n 60
+            echo '```'
+            echo "## terraform plan – Azure"; echo '```'
+            terraform -chdir=infra/azure plan -input=false -no-color -lock=false 2>&1 | tail -n 60
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # fail the job if either plan fails
+          terraform -chdir=infra/aws plan -input=false -lock=false -detailed-exitcode >/dev/null || [ $? -eq 2 ]
+          terraform -chdir=infra/azure plan -input=false -lock=false -detailed-exitcode >/dev/null || [ $? -eq 2 ]

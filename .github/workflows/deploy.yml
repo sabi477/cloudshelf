@@ -1,0 +1,110 @@
+name: Deploy – terraform apply and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  ARM_USE_OIDC: "true"
+  ARM_USE_AZUREAD: "true"
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+  TF_VAR_aws_state_bucket: ${{ vars.TFSTATE_BUCKET }}
+  TF_VAR_tfstate_resource_group: ${{ vars.TFSTATE_RG }}
+  TF_VAR_tfstate_storage_account: ${{ vars.TFSTATE_SA }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+          terraform_wrapper: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: AWS login (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: terraform init
+        run: |
+          terraform -chdir=infra/aws init -input=false \
+            -backend-config="bucket=${{ vars.TFSTATE_BUCKET }}" -backend-config="region=${{ vars.AWS_REGION }}"
+          terraform -chdir=infra/azure init -input=false \
+            -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}"
+
+      - name: terraform apply – AWS, then Azure
+        run: |
+          ORIGIN=$(terraform -chdir=infra/azure output -raw frontend_url 2>/dev/null || echo "*")
+          terraform -chdir=infra/aws apply -input=false -auto-approve -var="allowed_origins=[\"$ORIGIN\"]"
+          terraform -chdir=infra/azure apply -input=false -auto-approve
+          NEW_ORIGIN=$(terraform -chdir=infra/azure output -raw frontend_url)
+          if [ "$NEW_ORIGIN" != "$ORIGIN" ]; then
+            echo "First deployment: restricting S3 CORS to $NEW_ORIGIN"
+            terraform -chdir=infra/aws apply -input=false -auto-approve -var="allowed_origins=[\"$NEW_ORIGIN\"]"
+          fi
+
+      - name: Read outputs and generate frontend/config.js
+        id: out
+        run: |
+          out() { terraform -chdir=infra/azure output -raw "$1"; }
+          echo "func_name=$(out function_app_name)" >> "$GITHUB_OUTPUT"
+          echo "api_url=$(out api_base_url)" >> "$GITHUB_OUTPUT"
+          echo "frontend_url=$(out frontend_url)" >> "$GITHUB_OUTPUT"
+          cat > frontend/config.js <<JS
+          window.CLOUDSHELF_CONFIG = {
+            tenantId: "$(out tenant_id)",
+            clientId: "$(out entra_client_id)",
+            apiBaseUrl: "$(out api_base_url)",
+            gaMeasurementId: "${{ vars.GA_MEASUREMENT_ID }}"
+          };
+          JS
+          cat frontend/config.js
+
+      - name: Deploy API to Azure Functions
+        uses: Azure/functions-action@v1
+        with:
+          app-name: ${{ steps.out.outputs.func_name }}
+          package: api
+          scm-do-build-during-deployment: true
+          enable-oryx-build: true
+
+      - name: Deploy front end to Azure Static Web Apps
+        run: |
+          TOKEN=$(terraform -chdir=infra/azure output -raw swa_api_key)
+          echo "::add-mask::$TOKEN"
+          npx -y @azure/static-web-apps-cli@2 deploy ./frontend --deployment-token "$TOKEN" --env production
+
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 12); do
+            if curl -fsS "${{ steps.out.outputs.api_url }}/api/health"; then echo; break; fi
+            echo "waiting for API ($i)…"; sleep 10
+          done
+          echo "### Deployed :rocket:" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Front end: ${{ steps.out.outputs.frontend_url }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- API: ${{ steps.out.outputs.api_url }}/api/health" >> "$GITHUB_STEP_SUMMARY"

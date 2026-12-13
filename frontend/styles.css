@@ -1,0 +1,23 @@
+:root { --bg:#f6f7fb; --card:#fff; --ink:#1d2433; --muted:#6b7280; --accent:#2563eb; --danger:#dc2626; --ok:#16a34a; --warn:#d97706; }
+* { box-sizing: border-box; }
+body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+header { display:flex; justify-content:space-between; align-items:center; padding:14px 24px; background:var(--card); border-bottom:1px solid #e5e7eb; gap:12px; flex-wrap:wrap; }
+main { max-width:1000px; margin:0 auto; padding:24px; }
+footer { text-align:center; padding:24px; font-size:13px; }
+h1 { font-size:28px; } h2 { font-size:19px; margin:0 0 12px; } h3 { margin:8px 0 4px; font-size:16px; }
+.muted { color:var(--muted); } .error { color:var(--danger); } .hidden { display:none !important; }
+.card { background:var(--card); border:1px solid #e5e7eb; border-radius:12px; padding:18px; }
+label { display:block; margin-bottom:12px; font-size:14px; font-weight:600; }
+input, textarea { display:block; width:100%; margin-top:4px; padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; font:inherit; }
+button, .button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; font:inherit; cursor:pointer; text-decoration:none; display:inline-block; font-size:14px; }
+button:disabled { opacity:.6; cursor:wait; }
+.secondary { background:#e5e7eb; color:var(--ink); } .danger { background:var(--danger); }
+.list-head { display:flex; justify-content:space-between; align-items:center; margin:28px 0 12px; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:16px; }
+.item img { width:100%; height:150px; object-fit:cover; border-radius:8px; background:#eef; }
+.file-icon { height:150px; display:flex; align-items:center; justify-content:center; font-size:56px; background:#eef2ff; border-radius:8px; }
+.meta { font-size:13px; margin:6px 0; } .mono { font-family: ui-monospace, monospace; color:var(--muted); }
+.badge { padding:2px 8px; border-radius:99px; font-size:12px; color:#fff; background:var(--warn); }
+.badge.processed { background:var(--ok); }
+.actions { display:flex; gap:8px; margin-top:10px; }
+#user-area { display:flex; gap:10px; align-items:center; }
