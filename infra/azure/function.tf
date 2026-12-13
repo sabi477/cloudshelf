@@ -86,6 +86,9 @@ resource "azurerm_linux_function_app" "api" {
     ENTRA_TENANT_ID          = local.tenant_id
     ENTRA_CLIENT_ID          = local.client_id
     AzureWebJobsFeatureFlags = "EnableWorkerIndexing"
+    # The Firestore client's protobuf/grpc must not clash with the Functions worker's own copies
+    PYTHON_ISOLATE_WORKER_DEPENDENCIES = "1"
+    PYTHON_ENABLE_INIT_INDEXING        = "1"
     # WEBSITE_RUN_FROM_PACKAGE (set by CI) is fetched with this identity
     WEBSITE_RUN_FROM_PACKAGE_BLOB_MI_RESOURCE_ID = azurerm_user_assigned_identity.api.id
   }
