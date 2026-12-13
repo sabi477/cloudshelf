@@ -136,6 +136,9 @@ terraform apply -var="tfstate_resource_group=<TFSTATE_RG>" -var="tfstate_storage
 This reads the Static Web App URL from the Azure state and registers it as the SPA redirect URI.
 Then run **Deploy** again: the Azure stack picks up the client ID from the Entra state and the app is ready.
 
+Until the AWS variables (`AWS_ROLE_ARN`, `AWS_REGION`, `TFSTATE_BUCKET`) exist, the workflows plan and deploy only the Azure
+stack, and the item endpoints answer `503`. Adding the variables and re-running **Deploy** enables AWS; no code change is needed.
+
 ### Day-to-day workflow
 - Open a pull request → **PR** workflow: ruff, pytest, JS syntax check, `terraform fmt`/`validate`, then `terraform plan` for AWS and Azure (shown in the job summary).
 - Merge to `main` → **Deploy** workflow: `terraform apply` on both clouds, Functions deploy, Static Web Apps deploy, smoke test.

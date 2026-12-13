@@ -67,6 +67,8 @@ def authed(handler):
             claims = validate_request(req)
         except AuthError as exc:
             return respond({"error": str(exc)}, 401)
+        if not (TABLE and BUCKET):
+            return respond({"error": "storage backend (AWS) is not configured yet"}, 503)
         try:
             return handler(req, claims)
         except ValidationError as exc:

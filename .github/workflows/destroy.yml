@@ -22,8 +22,10 @@ env:
   ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
   ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
   ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-  TF_VAR_aws_region: ${{ vars.AWS_REGION }}
-  TF_VAR_aws_state_bucket: ${{ vars.TFSTATE_BUCKET }}
+  # AWS steps run only once the AWS bootstrap variables exist
+  AWS_ENABLED: ${{ vars.AWS_ROLE_ARN != '' }}
+  TF_VAR_aws_region: ${{ vars.AWS_REGION || 'eu-central-1' }}
+  TF_VAR_aws_state_bucket: ${{ vars.AWS_ROLE_ARN != '' && vars.TFSTATE_BUCKET || '' }}
   TF_VAR_tfstate_resource_group: ${{ vars.TFSTATE_RG }}
   TF_VAR_tfstate_storage_account: ${{ vars.TFSTATE_SA }}
 
@@ -43,14 +45,17 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - uses: aws-actions/configure-aws-credentials@v4
+        if: env.AWS_ENABLED == 'true'
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
       - name: terraform destroy (Azure first, it reads AWS state)
         run: |
-          terraform -chdir=infra/aws init -input=false \
-            -backend-config="bucket=${{ vars.TFSTATE_BUCKET }}" -backend-config="region=${{ vars.AWS_REGION }}"
+          if [ "$AWS_ENABLED" = true ]; then
+            terraform -chdir=infra/aws init -input=false \
+              -backend-config="bucket=${{ vars.TFSTATE_BUCKET }}" -backend-config="region=${{ vars.AWS_REGION }}"
+          fi
           terraform -chdir=infra/azure init -input=false \
             -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}"
           terraform -chdir=infra/azure destroy -input=false -auto-approve
-          terraform -chdir=infra/aws destroy -input=false -auto-approve
+          if [ "$AWS_ENABLED" = true ]; then terraform -chdir=infra/aws destroy -input=false -auto-approve; fi
