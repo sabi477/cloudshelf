@@ -100,6 +100,8 @@ bootstrap/           One-time scripts: state backends + OIDC identities for GitH
 - **No secrets in the repository or its history.** `.gitignore` excludes state, tfvars, `local.settings.json` and the generated `config.js`.
 - **CI uses OIDC** to both clouds (`azure/login` federated credential, `aws-actions/configure-aws-credentials` with `AssumeRoleWithWebIdentity`). There are no cloud keys in GitHub; the repository only holds *variables* that are identifiers (client ID, role ARN, bucket names).
 - **Key Vault** stores `aws-access-key-id`, `aws-secret-access-key` and `functions-host-storage`. The Function App settings only contain `@Microsoft.KeyVault(SecretUri=…)` references, resolved by a user-assigned managed identity that has *Key Vault Secrets User* (read-only).
+- API releases are zipped by CI into a private `releases` container; the Function App reads them with its managed identity
+  (`WEBSITE_RUN_FROM_PACKAGE_BLOB_MI_RESOURCE_ID`), so no SAS URL or storage key appears in plain app settings.
 - The **Static Web Apps deployment token** is read from Terraform state at deploy time and masked in the logs.
 - Terraform state is remote, encrypted at rest and versioned (S3 SSE + versioning, Azure Storage encryption + blob versioning), and accessed with Entra ID / IAM auth, not keys.
 - Tokens are validated server-side (signature, `iss`, `aud`, `exp`, `scp=access_as_user`); data is partitioned by the token's `oid`, so users only ever see their own items.
