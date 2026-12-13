@@ -9,7 +9,7 @@ on a personal "shelf". Every upload goes to a private container, an event-trigge
 | | |
 |---|---|
 | Live app | https://polite-rock-017476b0f.6.azurestaticapps.net |
-| Demo video | **TODO: add link (YouTube unlisted / OneDrive / Google Drive)** |
+| Demo video | https://youtu.be/X_5ue8Jmxp4 |
 | Team | Sabiha Ecem Yılmaz (20240809030) |
 
 ---
@@ -159,7 +159,8 @@ merging to `main` applies and deploys. After the demo run **Destroy** (type `des
 Nothing is always on. A USD 5 budget alert is set on the Azure subscription. The Google Cloud project has no billing
 account attached, so it cannot be charged (and Google Cloud budgets, which belong to a billing account, do not apply).
 
-**Actual cost screenshot:** *TODO – add `docs/cost-azure.png` (Cost Management → Cost analysis).*
+**Actual cost** (Azure Cost analysis, December 2026, taken on the day of deployment): no cost reported so far.
+Azure cost data can lag behind usage by a day or so. Google Cloud has no billing account, so it has no charges.
 
 ![Azure cost](docs/cost-azure.png)
 
