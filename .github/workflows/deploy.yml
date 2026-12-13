@@ -94,13 +94,30 @@ jobs:
           JS
           cat frontend/config.js
 
-      - name: Deploy API to Azure Functions
-        uses: Azure/functions-action@v1
+      - uses: actions/setup-python@v5
         with:
-          app-name: ${{ steps.out.outputs.func_name }}
-          package: api
-          scm-do-build-during-deployment: true
-          enable-oryx-build: true
+          python-version: "3.11"
+
+      - name: Deploy API to Azure Functions
+        run: |
+          RG=$(terraform -chdir=infra/azure output -raw resource_group)
+          SA=$(terraform -chdir=infra/azure output -raw package_storage_account)
+          APP="${{ steps.out.outputs.func_name }}"
+          pip install -q -r api/requirements.txt --target api/.python_packages/lib/site-packages \
+            --platform manylinux2014_x86_64 --python-version 3.11 --only-binary=:all:
+          (cd api && zip -qr ../api.zip . -x 'tests/*' '*__pycache__*')
+          BLOB="api-${GITHUB_SHA}-${GITHUB_RUN_ATTEMPT}.zip"
+          upload() {
+            az storage blob upload --auth-mode login --account-name "$SA" -c releases -n "$BLOB" -f api.zip -o none
+          }
+          # a new role assignment can take a few minutes to take effect
+          for i in $(seq 1 12); do upload && break; echo "waiting for blob access ($i)"; sleep 20; done
+          az functionapp config appsettings set -g "$RG" -n "$APP" -o none \
+            --settings "WEBSITE_RUN_FROM_PACKAGE=https://$SA.blob.core.windows.net/releases/$BLOB"
+          az functionapp restart -g "$RG" -n "$APP"
+          sleep 30
+          az resource invoke-action -g "$RG" -n "$APP" --resource-type Microsoft.Web/sites \
+            --action syncfunctiontriggers -o none || echo "trigger sync will be retried by the platform"
 
       - name: Deploy front end to Azure Static Web Apps
         run: |

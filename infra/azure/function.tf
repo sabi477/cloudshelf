@@ -19,6 +19,25 @@ resource "azurerm_service_plan" "plan" {
   tags                = local.tags
 }
 
+# API releases: CI uploads a zip here and the Function App reads it with its managed identity (no SAS, no keys)
+resource "azurerm_storage_container" "releases" {
+  name                  = "releases"
+  storage_account_id    = azurerm_storage_account.func.id
+  container_access_type = "private"
+}
+
+resource "azurerm_role_assignment" "releases_read" {
+  scope                = azurerm_storage_account.func.id
+  role_definition_name = "Storage Blob Data Reader"
+  principal_id         = azurerm_user_assigned_identity.api.principal_id
+}
+
+resource "azurerm_role_assignment" "releases_write" {
+  scope                = azurerm_storage_account.func.id
+  role_definition_name = "Storage Blob Data Contributor"
+  principal_id         = data.azurerm_client_config.current.object_id
+}
+
 locals {
   kv_ref = {
     aws_key_id = "@Microsoft.KeyVault(SecretUri=${azurerm_key_vault_secret.aws_key_id.versionless_id})"
@@ -58,16 +77,16 @@ resource "azurerm_linux_function_app" "api" {
   }
 
   app_settings = {
-    AWS_REGION                     = local.aws.aws_region
-    S3_BUCKET                      = local.aws.bucket_name
-    DDB_TABLE                      = local.aws.table_name
-    AWS_ACCESS_KEY_ID              = local.kv_ref.aws_key_id
-    AWS_SECRET_ACCESS_KEY          = local.kv_ref.aws_secret
-    ENTRA_TENANT_ID                = local.tenant_id
-    ENTRA_CLIENT_ID                = local.client_id
-    SCM_DO_BUILD_DURING_DEPLOYMENT = "true"
-    ENABLE_ORYX_BUILD              = "true"
-    AzureWebJobsFeatureFlags       = "EnableWorkerIndexing"
+    AWS_REGION               = local.aws.aws_region
+    S3_BUCKET                = local.aws.bucket_name
+    DDB_TABLE                = local.aws.table_name
+    AWS_ACCESS_KEY_ID        = local.kv_ref.aws_key_id
+    AWS_SECRET_ACCESS_KEY    = local.kv_ref.aws_secret
+    ENTRA_TENANT_ID          = local.tenant_id
+    ENTRA_CLIENT_ID          = local.client_id
+    AzureWebJobsFeatureFlags = "EnableWorkerIndexing"
+    # WEBSITE_RUN_FROM_PACKAGE (set by CI) is fetched with this identity
+    WEBSITE_RUN_FROM_PACKAGE_BLOB_MI_RESOURCE_ID = azurerm_user_assigned_identity.api.id
   }
 
   lifecycle {
@@ -78,5 +97,5 @@ resource "azurerm_linux_function_app" "api" {
   }
 
   tags       = local.tags
-  depends_on = [time_sleep.rbac]
+  depends_on = [time_sleep.rbac, azurerm_role_assignment.releases_read]
 }
