@@ -3,8 +3,11 @@
 # Creates: Terraform state bucket, GitHub OIDC identity provider and the role GitHub Actions assumes.
 #
 # Usage:  GITHUB_REPO=owner/repo AWS_REGION=eu-central-1 ./bootstrap/aws-bootstrap.sh
+# If `gh api repos/OWNER/REPO/actions/oidc/customization/sub` shows "use_immutable_subject": true,
+# also pass GITHUB_SUB_PREFIX="<the sub_claim_prefix it prints>" (the OIDC subject then contains numeric IDs).
 set -euo pipefail
 : "${GITHUB_REPO:?Set GITHUB_REPO=owner/repo}"
+SUB_PREFIX="${GITHUB_SUB_PREFIX:-repo:${GITHUB_REPO}}"
 REGION="${AWS_REGION:-eu-central-1}"
 
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
@@ -42,7 +45,7 @@ TRUST=$(cat <<JSON
     "Action": "sts:AssumeRoleWithWebIdentity",
     "Condition": {
       "StringEquals": { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com" },
-      "StringLike":   { "token.actions.githubusercontent.com:sub": "repo:${GITHUB_REPO}:*" }
+      "StringLike":   { "token.actions.githubusercontent.com:sub": "${SUB_PREFIX}:*" }
     }
   }]
 }

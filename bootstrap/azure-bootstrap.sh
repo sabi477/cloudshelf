@@ -5,8 +5,11 @@
 # them to log in in the first place (chicken-and-egg). See README.
 #
 # Usage:  GITHUB_REPO=owner/repo LOCATION=westeurope ./bootstrap/azure-bootstrap.sh
+# If `gh api repos/OWNER/REPO/actions/oidc/customization/sub` shows "use_immutable_subject": true,
+# also pass GITHUB_SUB_PREFIX="<the sub_claim_prefix it prints>" (the OIDC subject then contains numeric IDs).
 set -euo pipefail
 : "${GITHUB_REPO:?Set GITHUB_REPO=owner/repo}"
+SUB_PREFIX="${GITHUB_SUB_PREFIX:-repo:${GITHUB_REPO}}"
 LOCATION="${LOCATION:-westeurope}"
 
 SUB_ID=$(az account show --query id -o tsv)
@@ -42,13 +45,18 @@ az ad sp show --id "$APP_ID" -o none 2>/dev/null || az ad sp create --id "$APP_I
 SP_OID=$(az ad sp show --id "$APP_ID" --query id -o tsv)
 
 for entry in "pr:pull_request" "main:ref:refs/heads/main"; do
-  name="gh-${entry%%:*}"; subject="repo:${GITHUB_REPO}:${entry#*:}"
-  az ad app federated-credential create --id "$APP_ID" --parameters "{
+  name="gh-${entry%%:*}"; subject="${SUB_PREFIX}:${entry#*:}"
+  params="{
     \"name\": \"$name\",
     \"issuer\": \"https://token.actions.githubusercontent.com\",
     \"subject\": \"$subject\",
     \"audiences\": [\"api://AzureADTokenExchange\"]
-  }" -o none 2>/dev/null || echo "   (federated credential $name already exists)"
+  }"
+  if az ad app federated-credential show --id "$APP_ID" --federated-credential-id "$name" -o none 2>/dev/null; then
+    az ad app federated-credential update --id "$APP_ID" --federated-credential-id "$name" --parameters "$params" -o none
+  else
+    az ad app federated-credential create --id "$APP_ID" --parameters "$params" -o none
+  fi
 done
 
 echo "==> Role assignments (waiting 30s for the service principal to propagate)"
