@@ -21,3 +21,4 @@ button:disabled { opacity:.6; cursor:wait; }
 .badge.processed { background:var(--ok); }
 .actions { display:flex; gap:8px; margin-top:10px; }
 #user-area { display:flex; gap:10px; align-items:center; }
+.item h3, .item p { overflow-wrap: anywhere; }
