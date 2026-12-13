@@ -1,6 +1,7 @@
 /* CloudShelf front end: MSAL (Entra ID) + calls to the Azure Functions API + GA4 events. */
 (function () {
   const cfg = window.CLOUDSHELF_CONFIG || {};
+  const msalBrowser = window.msal; // global name exported by the msal-browser UMD bundle
   const $ = (id) => document.getElementById(id);
   const API_SCOPE = `api://${cfg.clientId}/access_as_user`;
 
