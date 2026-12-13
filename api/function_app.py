@@ -1,63 +1,28 @@
-"""CloudShelf API - Azure Functions (Python v2 programming model).
+"""CloudShelf API and file processor - Azure Functions (Python v2 programming model).
 
-Runs on Azure, stores data in AWS (DynamoDB + S3). AWS credentials come from
-Azure Key Vault through Key Vault references, never from code.
+Runs on Azure, keeps files in private Blob Storage and metadata in Google Cloud Firestore.
+Blob Storage is accessed with the managed identity; the Google credential comes from
+Azure Key Vault through a Key Vault reference, never from code.
 """
+import datetime
 import json
 import logging
-import os
 import time
 import uuid
-from decimal import Decimal
 
 import azure.functions as func
-import boto3
-from boto3.dynamodb.conditions import Key
-from botocore.config import Config
+from azure.core.exceptions import ResourceNotFoundError
 
+import backend
 from auth import AuthError, validate_request
+from processing import digest, parse_subject
 from validation import MAX_FILE_BYTES, ValidationError, validate_new_item
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)
 
-REGION = os.environ.get("AWS_REGION", "eu-central-1")
-BUCKET = os.environ.get("S3_BUCKET", "")
-TABLE = os.environ.get("DDB_TABLE", "")
-URL_TTL = 600  # presigned URLs live 10 minutes
-
-_s3 = None
-_table = None
-
-
-def s3():
-    global _s3
-    if _s3 is None:
-        _s3 = boto3.client(
-            "s3",
-            region_name=REGION,
-            endpoint_url=f"https://s3.{REGION}.amazonaws.com",
-            config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
-        )
-    return _s3
-
-
-def table():
-    global _table
-    if _table is None:
-        _table = boto3.resource("dynamodb", region_name=REGION).Table(TABLE)
-    return _table
-
-
-def _default(o):
-    if isinstance(o, Decimal):
-        return int(o) if o == o.to_integral_value() else float(o)
-    raise TypeError
-
 
 def respond(body, status=200):
-    return func.HttpResponse(
-        json.dumps(body, default=_default), status_code=status, mimetype="application/json"
-    )
+    return func.HttpResponse(json.dumps(body), status_code=status, mimetype="application/json")
 
 
 def authed(handler):
@@ -67,8 +32,8 @@ def authed(handler):
             claims = validate_request(req)
         except AuthError as exc:
             return respond({"error": str(exc)}, 401)
-        if not (TABLE and BUCKET):
-            return respond({"error": "storage backend (AWS) is not configured yet"}, 503)
+        if not backend.configured():
+            return respond({"error": "database (Google Cloud) is not configured yet"}, 503)
         try:
             return handler(req, claims)
         except ValidationError as exc:
@@ -81,10 +46,8 @@ def authed(handler):
 
 
 def with_view_url(item):
-    if item.get("status") == "processed" and item.get("s3Key"):
-        item["viewUrl"] = s3().generate_presigned_url(
-            "get_object", Params={"Bucket": BUCKET, "Key": item["s3Key"]}, ExpiresIn=URL_TTL
-        )
+    if item.get("status") == "processed" and item.get("blobName"):
+        item["viewUrl"] = backend.sas_url("uploads", item["blobName"], read=True, content_type=item["contentType"])
     return item
 
 
@@ -99,41 +62,34 @@ def items(req: func.HttpRequest, claims: dict) -> func.HttpResponse:
     user_id = claims["oid"]
 
     if req.method == "GET":
-        result = table().query(KeyConditionExpression=Key("userId").eq(user_id))
-        data = sorted(result.get("Items", []), key=lambda i: i.get("createdAt", 0), reverse=True)
+        data = [doc.to_dict() for doc in backend.user_items(user_id).stream()]
+        data.sort(key=lambda i: i.get("createdAt", 0), reverse=True)
         return respond({"items": [with_view_url(i) for i in data]})
 
-    # POST: create metadata + presigned upload form
+    # POST: create metadata + a short-lived upload URL
     try:
         body = req.get_json()
     except ValueError:
         raise ValidationError("invalid JSON") from None
     data = validate_new_item(body)
     item_id = uuid.uuid4().hex
-    s3_key = f"uploads/{user_id}/{item_id}/{data['fileName']}"
+    blob_name = f"{user_id}/{item_id}/{data['fileName']}"
     item = {
-        "userId": user_id,
         "itemId": item_id,
         "owner": claims.get("name") or claims.get("preferred_username", ""),
         "title": data["title"],
         "description": data["description"],
         "fileName": data["fileName"],
         "contentType": data["contentType"],
-        "s3Key": s3_key,
+        "blobName": blob_name,
         "status": "pending",
         "createdAt": int(time.time()),
     }
-    table().put_item(Item=item)
-    upload = s3().generate_presigned_post(
-        Bucket=BUCKET,
-        Key=s3_key,
-        Fields={"Content-Type": data["contentType"]},
-        Conditions=[
-            {"Content-Type": data["contentType"]},
-            ["content-length-range", 1, MAX_FILE_BYTES],
-        ],
-        ExpiresIn=URL_TTL,
-    )
+    backend.user_items(user_id).document(item_id).set(item)
+    upload = {
+        "url": backend.sas_url("uploads", blob_name, write=True),
+        "headers": {"x-ms-blob-type": "BlockBlob", "Content-Type": data["contentType"]},
+    }
     return respond({"item": item, "upload": upload}, 201)
 
 
@@ -142,14 +98,59 @@ def items(req: func.HttpRequest, claims: dict) -> func.HttpResponse:
 def item_detail(req: func.HttpRequest, claims: dict) -> func.HttpResponse:
     user_id = claims["oid"]
     item_id = req.route_params.get("item_id", "")
-    found = table().get_item(Key={"userId": user_id, "itemId": item_id}).get("Item")
+    ref = backend.user_items(user_id).document(item_id)
+    found = ref.get().to_dict()
     if not found:
         return respond({"error": "not found"}, 404)
 
     if req.method == "GET":
         return respond({"item": with_view_url(found)})
 
-    keys = [found["s3Key"], f"processed/{user_id}/{item_id}.json"]
-    s3().delete_objects(Bucket=BUCKET, Delete={"Objects": [{"Key": k} for k in keys]})
-    table().delete_item(Key={"userId": user_id, "itemId": item_id})
+    for container, name in (("uploads", found["blobName"]), ("processed", f"{user_id}/{item_id}.json")):
+        try:
+            backend.blob(container, name).delete_blob()
+        except ResourceNotFoundError:
+            pass
+    ref.delete()
     return respond({"deleted": item_id})
+
+
+@app.queue_trigger(arg_name="msg", queue_name="uploads", connection="FILES")
+def process_upload(msg: func.QueueMessage) -> None:
+    """Triggered by the BlobCreated event (not by HTTP): checksum, JSON receipt, mark as processed."""
+    parsed = parse_subject(msg.get_json().get("subject", ""))
+    if not parsed:
+        logging.info("skipping unrelated event")
+        return
+    user_id, item_id, blob_name = parsed
+    source = backend.blob("uploads", blob_name)
+    ref = backend.user_items(user_id).document(item_id)
+
+    try:
+        props = source.get_blob_properties()
+        if props.size > MAX_FILE_BYTES:
+            source.delete_blob()
+            if ref.get().exists:
+                ref.update({"status": "rejected"})
+            logging.warning("rejected %s: %d bytes", blob_name, props.size)
+            return
+        size, sha256 = digest(source.download_blob().chunks())
+    except ResourceNotFoundError:
+        logging.warning("%s no longer exists", blob_name)
+        return
+
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    receipt_name = f"{user_id}/{item_id}.json"
+    receipt = {
+        "itemId": item_id,
+        "source": blob_name,
+        "contentType": props.content_settings.content_type,
+        "sizeBytes": size,
+        "sha256": sha256,
+        "processedAt": now,
+    }
+    backend.blob("processed", receipt_name).upload_blob(json.dumps(receipt, indent=2), overwrite=True)
+
+    if ref.get().exists:
+        ref.update({"status": "processed", "sizeBytes": size, "sha256": sha256, "processedAt": now})
+    logging.info("processed %s (%d bytes)", blob_name, size)

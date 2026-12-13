@@ -40,8 +40,7 @@ resource "azurerm_role_assignment" "releases_write" {
 
 locals {
   kv_ref = {
-    aws_key_id = "@Microsoft.KeyVault(SecretUri=${azurerm_key_vault_secret.aws_key_id.versionless_id})"
-    aws_secret = "@Microsoft.KeyVault(SecretUri=${azurerm_key_vault_secret.aws_secret.versionless_id})"
+    gcp_credentials = "@Microsoft.KeyVault(SecretUri=${azurerm_key_vault_secret.gcp_credentials.versionless_id})"
   }
 }
 
@@ -77,11 +76,13 @@ resource "azurerm_linux_function_app" "api" {
   }
 
   app_settings = {
-    AWS_REGION               = local.aws.aws_region
-    S3_BUCKET                = local.aws.bucket_name
-    DDB_TABLE                = local.aws.table_name
-    AWS_ACCESS_KEY_ID        = local.kv_ref.aws_key_id
-    AWS_SECRET_ACCESS_KEY    = local.kv_ref.aws_secret
+    GOOGLE_CREDENTIALS_JSON = local.kv_ref.gcp_credentials
+    FILES_ACCOUNT           = azurerm_storage_account.files.name
+    # Identity-based connection for the queue trigger (no connection string)
+    FILES__queueServiceUri   = azurerm_storage_account.files.primary_queue_endpoint
+    FILES__credential        = "managedidentity"
+    FILES__clientId          = azurerm_user_assigned_identity.api.client_id
+    AZURE_CLIENT_ID          = azurerm_user_assigned_identity.api.client_id
     ENTRA_TENANT_ID          = local.tenant_id
     ENTRA_CLIENT_ID          = local.client_id
     AzureWebJobsFeatureFlags = "EnableWorkerIndexing"
@@ -97,5 +98,5 @@ resource "azurerm_linux_function_app" "api" {
   }
 
   tags       = local.tags
-  depends_on = [time_sleep.rbac, azurerm_role_assignment.releases_read]
+  depends_on = [time_sleep.rbac, azurerm_role_assignment.releases_read, azurerm_role_assignment.files_api]
 }
